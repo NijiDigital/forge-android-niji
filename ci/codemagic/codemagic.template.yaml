@@ -1,0 +1,137 @@
+# Template of the forge Codemagic workflows. Codemagic has no include mechanism: copy the
+# workflows to the project's codemagic.yaml and replace the <placeholders>.
+#
+# The forge scripts are read from the forge submodule, cloned by Codemagic with the
+# repository.
+#
+# - mr_test_sonar: merge request tests + Sonar, started by the GitLab job
+#   .forge_codemagic_test_sonar through the API (optional: only when the GitLab runners lack
+#   memory). Needs the sopsCredentials group (SOPS_AGE_KEY).
+# - Delivery workflows: each builds one variant and lets Codemagic publish it: GitLab CI
+#   keeps no artifact.
+#
+# Variables to set per delivery workflow:
+#   FORGE_VARIANT              Gradle variant name (e.g. recetteRealRelease, prodRealRelease)
+#   FORGE_BUILD_TYPE           apk or aab
+#   FORGE_VERSION_CODE_PREFIX  added to the Codemagic build number (e.g. 10000)
+#
+# Placeholders: <firebase-app-id>, <testers-group>, <teams-email>, <play-track>.
+
+# Shared blocks, reused through YAML anchors.
+definitions:
+  instance: &instance
+    max_build_duration: 60
+    instance_type: linux_x2
+  environment_groups: &environment_groups
+    - envVars
+    - firebaseCredentials
+  build_scripts: &build_scripts
+    - name: Build
+      script: bash forge/scripts/build.sh
+  notify: &notify
+    email:
+      recipients:
+        - <teams-email>
+      notify:
+        success: true
+        failure: true
+
+workflows:
+
+  # Merge request checks on a Codemagic machine, started by the GitLab job
+  # .forge_codemagic_test_sonar through the API (no trigger: API builds ignore them).
+  mr_test_sonar:
+    name: MR Tests + Sonar
+    max_build_duration: 90
+    instance_type: linux_x2
+    environment:
+      groups:
+        - envVars
+        - sopsCredentials # SOPS_AGE_KEY
+      vars:
+        FORGE_TEST_SONAR_TASKS: "test koverXmlReportSonarCoverage sonar"
+        # linux_x2 (8 vCPU, 32 GB): no need for the GitLab runners' throttling.
+        FORGE_GRADLE_MAX_WORKERS: "8"
+        FORGE_TEST_MAX_FORKS: "4" # parallel Robolectric test JVMs
+        # One token: the forge splits FORGE_GRADLE_ARGS on spaces. Replaces gradle.properties jvmargs.
+        FORGE_GRADLE_ARGS: "-Dorg.gradle.jvmargs=-Xmx8g"
+    scripts:
+      - name: Git history
+        # SonarQube needs the history to find the new lines; Codemagic clones shallow.
+        script: git fetch --unshallow --quiet || true
+      - name: Tests + Sonar
+        # One step: the variables exported by secrets.sh do not outlive their step.
+        script: . forge/scripts/secrets.sh && bash forge/scripts/test_sonar.sh
+
+  ota_recette_to_firebase_apk:
+    name: OTA Recette to Firebase APK
+    <<: *instance
+    environment:
+      groups: *environment_groups
+      vars:
+        FORGE_VARIANT: recetteRealRelease
+        FORGE_BUILD_TYPE: apk
+        FORGE_VERSION_CODE_PREFIX: "10000"
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: 'develop'
+          include: true
+    scripts: *build_scripts
+    artifacts:
+      - app/build/outputs/**/*.apk
+    publishing:
+      <<: *notify
+      firebase:
+        firebase_service_account: $FIREBASE_SERVICE_ACCOUNT
+        android:
+          app_id: <firebase-app-id>
+          groups:
+            - <testers-group>
+
+  ota_prod_to_firebase_apk:
+    name: OTA Prod to Firebase APK
+    <<: *instance
+    environment:
+      groups: *environment_groups
+      vars:
+        FORGE_VARIANT: prodRealRelease
+        FORGE_BUILD_TYPE: apk
+        FORGE_VERSION_CODE_PREFIX: "10000"
+    scripts: *build_scripts
+    artifacts:
+      - app/build/outputs/**/*.apk
+    publishing:
+      <<: *notify
+      firebase:
+        firebase_service_account: $FIREBASE_SERVICE_ACCOUNT
+        android:
+          app_id: <firebase-app-id>
+          groups:
+            - <testers-group>
+
+  ota_prod_to_playstore:
+    name: OTA Prod to Playstore AAB
+    <<: *instance
+    environment:
+      groups: *environment_groups
+      vars:
+        FORGE_VARIANT: prodRealRelease
+        FORGE_BUILD_TYPE: aab
+        FORGE_VERSION_CODE_PREFIX: "10000"
+    triggering:
+      events:
+        - tag
+      tag_patterns:
+        - pattern: 'v*'
+          include: true
+    scripts: *build_scripts
+    artifacts:
+      - app/build/outputs/**/*.aab
+    publishing:
+      <<: *notify
+      google_play:
+        credentials: $FIREBASE_SERVICE_ACCOUNT
+        track: <play-track>
+        submit_as_draft: true

@@ -1,0 +1,70 @@
+// Standalone lint build of the Android forge, used by ktlint-check.sh, ktlint-format.sh
+// and detekt-check.sh.
+//
+// Kept out of the project build on purpose: the forge must run on a clone whose Gradle
+// configuration cannot be evaluated (signing/API secrets), and on projects with different
+// build conventions. Only the policies are shared: the project's .editorconfig for ktlint
+// and the project's detekt config for detekt.
+plugins {
+    // Pinned by the forge: update here to upgrade the whole toolchain.
+    id 'org.jetbrains.kotlin.jvm' version '2.2.21'
+    id 'io.gitlab.arturbosch.detekt' version '1.23.8'
+    id 'org.jlleitschuh.gradle.ktlint' version '14.2.0'
+}
+
+repositories {
+    mavenCentral()
+}
+
+// Paths to analyse, passed by the caller: a directory tree that mirrors the project layout
+// (ratchet, hook), or an explicit comma-separated list of files (ktlint-format.sh).
+def lintInput = providers.gradleProperty('lintInput')
+if (!lintInput.isPresent()) {
+    throw new GradleException('lintInput is required; run this build from a forge script')
+}
+def lintPaths = lintInput.get().split(',').findAll { !it.isEmpty() }.collect { file(it) }
+
+// Nothing may be written inside the project.
+def lintBuildDir = providers.gradleProperty('lintBuildDir')
+if (lintBuildDir.isPresent()) {
+    layout.buildDirectory.set(file(lintBuildDir.get()))
+}
+
+// The forge lives in <project>/forge/scripts/lint-build: default to the project's policy.
+def detektConfig = providers.gradleProperty('detektConfig')
+        .getOrElse("${rootDir}/../../../detekt/detekt-config.yml")
+
+sourceSets.main.kotlin.setSrcDirs(lintPaths)
+
+ktlint {
+    version = '1.8.0'
+
+    // Generated sources are never hand-edited: no point reporting them. Override with
+    // -PktlintExcludes=<comma-separated path fragments>.
+    def excludes = providers.gradleProperty('ktlintExcludes')
+            .getOrElse('/generated/,/build/')
+            .split(',')
+            .findAll { !it.isEmpty() }
+    filter {
+        excludes.each { fragment -> exclude { it.file.path.contains(fragment) } }
+    }
+}
+
+detekt {
+    buildUponDefaultConfig = true
+    // detekt-overrides.yml tightens the project policy for a pre-commit run.
+    config = files(detektConfig, "${rootDir}/detekt-overrides.yml")
+    source = files(lintPaths)
+}
+
+// Findings are read from the console output by the callers: no report file is needed, and
+// none may be written inside the project.
+tasks.withType(io.gitlab.arturbosch.detekt.Detekt).configureEach {
+    reports {
+        html.required = false
+        xml.required = false
+        txt.required = false
+        sarif.required = false
+        md.required = false
+    }
+}

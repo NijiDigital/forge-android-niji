@@ -1,0 +1,9 @@
+# Overrides applied by the forge lint build, on top of the project's detekt policy
+# (detekt/detekt-config.yml), for detekt-check.sh: the pre-commit run and the CI ratchet.
+#
+# The project policy keeps maxIssues at 100 (the Sonar gate is what matters for the whole
+# project). A pre-commit must fail on the first finding of a staged file, and the CI ratchet
+# needs every finding listed to count them per file, hence the tightening here — same spirit
+# as `swiftlint --strict` on the iOS forge.
+build:
+  maxIssues: 0

@@ -1,0 +1,144 @@
+# Hidden jobs of the Android forge, to extend from the project's .gitlab-ci.yml.
+#
+# GitLab resolves includes before cloning, so it cannot read this file from a forge
+# submodule: copy it to the project's .gitlab/ folder (again after each forge update) and
+# include the copy:
+#
+#   include:
+#     - local: .gitlab/forge.gitlab-ci.yml
+#
+# Every job only runs forge scripts, also runnable locally (see forge/README.md). No job
+# keeps an artifact: reports are printed to the job log, build outputs stay on Codemagic.
+#
+# Settings (project or job variables):
+#   FORGE_ANDROID_IMAGE    image with a JDK and the Android SDK (default: cimg/android:2026.11.4)
+#   FORGE_DETEKT_CONFIG    detekt policy (default: detekt/detekt-config.yml)
+#   FORGE_TEST_TASKS       Gradle tasks of .forge_tests (default: test)
+#   FORGE_SONAR_TASKS      Gradle tasks of .forge_sonar (default: sonar)
+#   FORGE_TEST_SONAR_TASKS Gradle tasks of .forge_test_sonar
+#                          (default: "test koverXmlReportSonarCoverage sonar")
+#   FORGE_SECRETS_FILE     SOPS-encrypted dotenv file (default: secrets/mr.env.enc)
+#   FORGE_SECRETS_ENABLED  false to skip the SOPS bootstrap (default: true)
+#   FORGE_GRADLE_MAX_WORKERS  Gradle --max-workers on CI (default: 2)
+#   FORGE_TEST_MAX_FORKS   parallel test JVMs, read by the project's Gradle setup
+#   SOPS_AGE_KEY           age private key (masked); only for the jobs that evaluate the
+#                          project build (.forge_lint, .forge_tests, .forge_test_sonar,
+#                          .forge_sonar). .forge_ktlint, .forge_detekt and
+#                          .forge_codemagic_test_sonar need no secrets.
+#   CM_API_TOKEN, FORGE_CODEMAGIC_APP_ID, FORGE_CODEMAGIC_WORKFLOW
+#                          Codemagic API token (masked), app and workflow ids of
+#                          .forge_codemagic_test_sonar
+
+variables:
+  FORGE_ANDROID_IMAGE: cimg/android:2026.11.4
+
+.forge_android_base:
+  image: ${FORGE_ANDROID_IMAGE}
+  interruptible: true
+  variables:
+    GRADLE_USER_HOME: ${CI_PROJECT_DIR}/.gradle-home
+  cache:
+    key:
+      files:
+        - gradle/wrapper/gradle-wrapper.properties
+    paths:
+      - .gradle-home/caches/modules-2
+      - .gradle-home/caches/build-cache-1
+      - .gradle-home/wrapper
+      - .tools
+    # Read-only by default: only the test jobs upload the cache, so that jobs running in
+    # parallel do not race on the same key, and the Gradle build cache they leave lets
+    # .forge_sonar reuse their outputs (FROM-CACHE) instead of running them again. When the
+    # tests run on Codemagic, let one lint job upload it (`cache: policy: pull-push`).
+    policy: pull
+  before_script:
+    - . forge/scripts/secrets.sh
+
+# Lint: detekt, with the project policy.
+.forge_lint:
+  extends: .forge_android_base
+  script:
+    - bash forge/scripts/lint.sh
+
+# Formatting: ktlint as a ratchet, the files touched by the merge request must not gain
+# violations compared with the target branch (the project may not be ktlint-formatted yet).
+.forge_ktlint:
+  extends: .forge_android_base
+  variables:
+    # The merge base must be reachable: full clone for this job only. The target branch
+    # is not fetched in a merge request pipeline, hence the merge base SHA, which is in the
+    # source branch history.
+    GIT_DEPTH: "0"
+    # The standalone lint build evaluates no project configuration: no secrets needed.
+    FORGE_SECRETS_ENABLED: "false"
+  script:
+    - bash forge/scripts/ktlint-check.sh --base "${CI_MERGE_REQUEST_DIFF_BASE_SHA}"
+
+# detekt as a ratchet, like .forge_ktlint: the Kotlin files touched by the merge request must
+# not gain findings compared with the merge base (the project may hold legacy findings).
+# Runs in the standalone lint build: no project configuration, no secrets, fails fast.
+.forge_detekt:
+  extends: .forge_android_base
+  variables:
+    GIT_DEPTH: "0"
+    FORGE_SECRETS_ENABLED: "false"
+  script:
+    - bash forge/scripts/detekt-check.sh --base "${CI_MERGE_REQUEST_DIFF_BASE_SHA}"
+
+# Unit tests, alone. Prefer .forge_test_sonar when the pipeline also runs SonarQube.
+.forge_tests:
+  extends: .forge_android_base
+  cache:
+    policy: pull-push
+  script:
+    - bash forge/scripts/test.sh
+
+# Tests, coverage and SonarQube in a single job: Kover produces the coverage from the test
+# run, so the tests are not executed twice and no artifact is needed between jobs. Preferred
+# over .forge_tests + .forge_sonar, which relies on the Gradle build cache.
+.forge_test_sonar:
+  extends: .forge_android_base
+  # Starts at once, in parallel with the lint stage: the pipeline lasts as long as its
+  # longest job. A project that prefers to stop early on a formatting failure (to spare a
+  # runner) sets `needs: [ktlint]` on its job.
+  needs: []
+  # A cold build (empty Gradle cache) compiles every module before the first test: the
+  # default 1 h is too tight. The runner's own maximum timeout still applies.
+  timeout: 90m
+  cache:
+    policy: pull-push
+  variables:
+    # SonarQube needs the git history to analyse the new lines.
+    GIT_DEPTH: "0"
+  script:
+    - bash forge/scripts/test_sonar.sh
+
+# Same as .forge_test_sonar, run on a Codemagic machine (e.g. linux_x2: 8 vCPU, 32 GB) when
+# the GitLab runners lack memory. The job starts the Codemagic workflow through the API and
+# waits for it, so its status is the build's: no Gradle, no cache, no secrets here. It only
+# needs sh and curl: run it on a shell runner (the project sets the runner `tags`).
+# Requires CM_API_TOKEN (masked), FORGE_CODEMAGIC_APP_ID and FORGE_CODEMAGIC_WORKFLOW; the
+# workflow runs `. forge/scripts/secrets.sh && bash forge/scripts/test_sonar.sh` (see
+# ci/codemagic/codemagic.template.yaml).
+.forge_codemagic_test_sonar:
+  interruptible: true
+  needs: []
+  timeout: 90m
+  variables:
+    GIT_DEPTH: "1"
+  script:
+    - sh forge/scripts/codemagic-run.sh
+  # Runs even when the job is cancelled (new commit, or a failed lint job with the project's
+  # `workflow: auto_cancel: on_job_failure: all`): stops the Codemagic build, so no build
+  # minute is spent on a merge request that already failed.
+  after_script:
+    - sh forge/scripts/codemagic-run.sh --cancel
+
+# SonarQube analysis, decorating the merge request when the pipeline is one.
+.forge_sonar:
+  extends: .forge_android_base
+  variables:
+    # SonarQube needs the git history to analyse the new lines.
+    GIT_DEPTH: "0"
+  script:
+    - bash forge/scripts/send_metrics.sh
