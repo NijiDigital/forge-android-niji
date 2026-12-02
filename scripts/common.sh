@@ -51,10 +51,14 @@ forge_gradle() {
     "$PROJECT_DIR/gradlew" --console=plain "$@"
 }
 
-# SonarQube merge request arguments (GitLab merge requests use the pull request
-# parameters), empty outside a merge request pipeline. No sonar.branch.name: it would turn
-# the analysis into one of the target branch and overwrite it.
+# SonarQube arguments. A merge request uses the pull request parameters, and never
+# sonar.branch.name: it would turn the analysis into one of the target branch and overwrite
+# it. Outside a merge request, FORGE_SONAR_BRANCH names the analysed branch (scheduled
+# analyses); without it, Sonar analyses the project's main branch.
 FORGE_SONAR_ARGS=""
+if [ -z "${CI_MERGE_REQUEST_IID:-}" ] && [ -n "${FORGE_SONAR_BRANCH:-}" ]; then
+    FORGE_SONAR_ARGS="-Dsonar.branch.name=${FORGE_SONAR_BRANCH}"
+fi
 if [ -n "${CI_MERGE_REQUEST_IID:-}" ]; then
     FORGE_SONAR_ARGS="-Dsonar.pullrequest.key=${CI_MERGE_REQUEST_IID}"
     FORGE_SONAR_ARGS="$FORGE_SONAR_ARGS -Dsonar.pullrequest.branch=${CI_MERGE_REQUEST_SOURCE_BRANCH_NAME:-}"

@@ -115,6 +115,9 @@ Copier les workflows de `ci/codemagic/codemagic.template.yaml` et remplacer les 
 - `mr_test_sonar` : récupère l'historique git complet (lignes nouvelles pour Sonar), déchiffre
   les secrets puis lance `forge/scripts/test_sonar.sh`. Dimensionné pour `linux_x2` (8 vCPU,
   32 Go) : `FORGE_GRADLE_MAX_WORKERS=8`, `FORGE_TEST_MAX_FORKS=4`, 8 Go pour Gradle.
+- `weekly_sonar` : analyse Sonar planifiée d'une branche (`develop` par exemple), à planifier
+  dans l'interface Codemagic (onglet *Scheduled builds*, heure UTC, une branche par
+  planification). Le build analyse sa branche (`FORGE_SONAR_BRANCH`, soit `sonar.branch.name`).
 - Livraisons : `bash forge/scripts/build.sh`, la variante et le type d'artefact sont des
   variables (`FORGE_VARIANT`, `FORGE_BUILD_TYPE`).
 
@@ -168,6 +171,7 @@ Scripts (Codemagic, poste local) :
 | `FORGE_GRADLE_MAX_WORKERS` | `2` | `--max-workers` de Gradle quand `CI` est défini |
 | `FORGE_TEST_MAX_FORKS` | `1` sur CI | JVM de test en parallèle (`maxParallelForks`, à lire dans le Gradle du projet) |
 | `FORGE_GRADLE_ARGS` | _(vide)_ | arguments Gradle supplémentaires |
+| `FORGE_SONAR_BRANCH` | _(vide)_ | branche analysée hors MR (`sonar.branch.name`) ; vide : branche principale Sonar |
 | `FORGE_SECRETS_FILE` | `secrets/mr.env.enc` | fichier de secrets chiffré SOPS |
 | `FORGE_SECRETS_ENABLED` | `true` | `false` pour ignorer l'étape SOPS |
 | `FORGE_SOPS_VERSION` / `FORGE_SOPS_SHA256` | `3.13.3` / _(empreinte de la 3.13.3)_ | SOPS téléchargé si absent ; empreinte obligatoire si la version change |

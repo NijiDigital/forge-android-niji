@@ -7,6 +7,9 @@
 # - mr_test_sonar: merge request tests + Sonar, started by the GitLab job
 #   .forge_codemagic_test_sonar through the API. Needs the sopsCredentials group
 #   (SOPS_AGE_KEY).
+# - weekly_sonar: scheduled Sonar analysis of a branch. Schedule it in the Codemagic UI
+#   (Scheduled builds tab, UTC time): a schedule targets one branch and one workflow. Needs
+#   the sopsCredentials group (SOPS_AGE_KEY).
 # - Delivery workflows: each builds one variant and lets Codemagic publish it: GitLab CI
 #   keeps no artifact.
 #
@@ -62,6 +65,34 @@ workflows:
       - name: Tests + Sonar
         # One step: the variables exported by secrets.sh do not outlive their step.
         script: . forge/scripts/secrets.sh && bash forge/scripts/test_sonar.sh
+
+  # Scheduled in the Codemagic UI (e.g. on develop, every Monday).
+  weekly_sonar:
+    name: Weekly Sonar
+    max_build_duration: 90
+    instance_type: linux_x2
+    environment:
+      groups:
+        - envVars
+        - sopsCredentials # SOPS_AGE_KEY
+      vars:
+        FORGE_TEST_SONAR_TASKS: "test koverXmlReportSonarCoverage sonar"
+        FORGE_GRADLE_MAX_WORKERS: "8"
+        FORGE_TEST_MAX_FORKS: "4"
+        FORGE_GRADLE_ARGS: "-Dorg.gradle.jvmargs=-Xmx8g"
+    scripts:
+      - name: Git history
+        script: git fetch --unshallow --quiet || true
+      - name: Tests + Sonar
+        # FORGE_SONAR_BRANCH: analysis of the built branch (sonar.branch.name).
+        script: . forge/scripts/secrets.sh && FORGE_SONAR_BRANCH="$CM_BRANCH" bash forge/scripts/test_sonar.sh
+    publishing:
+      email:
+        recipients:
+          - <teams-email>
+        notify:
+          success: false
+          failure: true
 
   ota_recette_to_firebase_apk:
     name: OTA Recette to Firebase APK
