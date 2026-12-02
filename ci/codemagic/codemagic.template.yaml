@@ -5,8 +5,8 @@
 # repository.
 #
 # - mr_test_sonar: merge request tests + Sonar, started by the GitLab job
-#   .forge_codemagic_test_sonar through the API (optional: only when the GitLab runners lack
-#   memory). Needs the sopsCredentials group (SOPS_AGE_KEY).
+#   .forge_codemagic_test_sonar through the API. Needs the sopsCredentials group
+#   (SOPS_AGE_KEY).
 # - Delivery workflows: each builds one variant and lets Codemagic publish it: GitLab CI
 #   keeps no artifact.
 #

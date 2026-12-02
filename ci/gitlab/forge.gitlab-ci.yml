@@ -1,144 +1,213 @@
 # Hidden jobs of the Android forge, to extend from the project's .gitlab-ci.yml.
 #
-# GitLab resolves includes before cloning, so it cannot read this file from a forge
-# submodule: copy it to the project's .gitlab/ folder (again after each forge update) and
-# include the copy:
+# Self-contained: the jobs need nothing from the forge repository (no submodule, no forge
+# script), so the GitLab runners never clone it. Copy this file to the project's .gitlab/
+# folder (again after each forge update) and include the copy:
 #
 #   include:
 #     - local: .gitlab/forge.gitlab-ci.yml
 #
-# Every job only runs forge scripts, also runnable locally (see forge/README.md). No job
-# keeps an artifact: reports are printed to the job log, build outputs stay on Codemagic.
+# Jobs:
+#   .forge_ktlint                ktlint ratchet on the Kotlin files of the merge request
+#   .forge_detekt                detekt ratchet on the Kotlin files of the merge request
+#   .forge_codemagic_test_sonar  starts the Codemagic tests + Sonar workflow and waits for it
+#
+# A ratchet fails only when a Kotlin file touched by the merge request gains violations
+# compared with the merge base: the findings a file already had are tolerated. The same
+# rules run locally in the pre-commit hook (forge/scripts/ktlint-check.sh, detekt-check.sh).
 #
 # Settings (project or job variables):
-#   FORGE_ANDROID_IMAGE    image with a JDK and the Android SDK (default: cimg/android:2026.11.4)
-#   FORGE_DETEKT_CONFIG    detekt policy (default: detekt/detekt-config.yml)
-#   FORGE_TEST_TASKS       Gradle tasks of .forge_tests (default: test)
-#   FORGE_SONAR_TASKS      Gradle tasks of .forge_sonar (default: sonar)
-#   FORGE_TEST_SONAR_TASKS Gradle tasks of .forge_test_sonar
-#                          (default: "test koverXmlReportSonarCoverage sonar")
-#   FORGE_SECRETS_FILE     SOPS-encrypted dotenv file (default: secrets/mr.env.enc)
-#   FORGE_SECRETS_ENABLED  false to skip the SOPS bootstrap (default: true)
-#   FORGE_GRADLE_MAX_WORKERS  Gradle --max-workers on CI (default: 2)
-#   FORGE_TEST_MAX_FORKS   parallel test JVMs, read by the project's Gradle setup
-#   SOPS_AGE_KEY           age private key (masked); only for the jobs that evaluate the
-#                          project build (.forge_lint, .forge_tests, .forge_test_sonar,
-#                          .forge_sonar). .forge_ktlint, .forge_detekt and
-#                          .forge_codemagic_test_sonar need no secrets.
-#   CM_API_TOKEN, FORGE_CODEMAGIC_APP_ID, FORGE_CODEMAGIC_WORKFLOW
-#                          Codemagic API token (masked), app and workflow ids of
-#                          .forge_codemagic_test_sonar
+#   FORGE_ANDROID_IMAGE       image with a JDK and git (default: cimg/android:2026.11.4)
+#   FORGE_DETEKT_CONFIG       detekt policy, relative to the project (default: detekt/detekt-config.yml)
+#   FORGE_KTLINT_VERSION      ktlint release (default: 1.8.0) and FORGE_KTLINT_SHA256, its
+#                             checksum, required when the version is overridden
+#   FORGE_DETEKT_VERSION      detekt release (default: 1.23.8) and FORGE_DETEKT_SHA256, the
+#                             checksum of detekt-cli-<version>-all.jar
+#   CM_API_TOKEN              Codemagic API token (masked), for .forge_codemagic_test_sonar
+#   FORGE_CODEMAGIC_APP_ID    Codemagic application id
+#   FORGE_CODEMAGIC_WORKFLOW  Codemagic workflow id (e.g. mr_test_sonar)
+#   FORGE_CODEMAGIC_POLL      seconds between two status checks (default: 30)
 
 variables:
   FORGE_ANDROID_IMAGE: cimg/android:2026.11.4
 
-.forge_android_base:
+# Ratchet shared by ktlint and detekt: FORGE_RATCHET_TOOL selects the tool.
+.forge_ratchet:
   image: ${FORGE_ANDROID_IMAGE}
   interruptible: true
   variables:
-    GRADLE_USER_HOME: ${CI_PROJECT_DIR}/.gradle-home
+    # The merge base must be reachable. The target branch is not fetched in a merge request
+    # pipeline, hence the merge base SHA, which is in the source branch history.
+    GIT_DEPTH: "0"
+    GIT_SUBMODULE_STRATEGY: none
+    FORGE_DETEKT_CONFIG: detekt/detekt-config.yml
+    FORGE_KTLINT_VERSION: "1.8.0"
+    FORGE_DETEKT_VERSION: "1.23.8"
   cache:
-    key:
-      files:
-        - gradle/wrapper/gradle-wrapper.properties
+    key: forge-lint-tools
     paths:
-      - .gradle-home/caches/modules-2
-      - .gradle-home/caches/build-cache-1
-      - .gradle-home/wrapper
-      - .tools
-    # Read-only by default: only the test jobs upload the cache, so that jobs running in
-    # parallel do not race on the same key, and the Gradle build cache they leave lets
-    # .forge_sonar reuse their outputs (FROM-CACHE) instead of running them again. When the
-    # tests run on Codemagic, let one lint job upload it (`cache: policy: pull-push`).
-    policy: pull
-  before_script:
-    - . forge/scripts/secrets.sh
-
-# Lint: detekt, with the project policy.
-.forge_lint:
-  extends: .forge_android_base
+      - .forge-lint/bin
   script:
-    - bash forge/scripts/lint.sh
+    - |
+      set -eu
+      TOOL="$FORGE_RATCHET_TOOL"
+      W="$CI_PROJECT_DIR/.forge-lint"
+      mkdir -p "$W/bin"
 
-# Formatting: ktlint as a ratchet, the files touched by the merge request must not gain
-# violations compared with the target branch (the project may not be ktlint-formatted yet).
+      # Tool, pinned by checksum (the defaults are the checksums of the default versions).
+      case "$TOOL" in
+        ktlint)
+          URL="https://github.com/pinterest/ktlint/releases/download/${FORGE_KTLINT_VERSION}/ktlint"
+          SHA="${FORGE_KTLINT_SHA256:-}"
+          [ -n "$SHA" ] || [ "$FORGE_KTLINT_VERSION" != "1.8.0" ] \
+            || SHA=a3fd620207d5c40da6ca789b95e7f823c54e854b7fade7f613e91096a3706d75
+          JAR="$W/bin/ktlint-$FORGE_KTLINT_VERSION.jar"
+          ;;
+        detekt)
+          URL="https://github.com/detekt/detekt/releases/download/v${FORGE_DETEKT_VERSION}/detekt-cli-${FORGE_DETEKT_VERSION}-all.jar"
+          SHA="${FORGE_DETEKT_SHA256:-}"
+          [ -n "$SHA" ] || [ "$FORGE_DETEKT_VERSION" != "1.23.8" ] \
+            || SHA=2ce2ff952e150baf28a29cda70a363b0340b3e81a55f43e51ec5edffc3d066c1
+          JAR="$W/bin/detekt-cli-$FORGE_DETEKT_VERSION-all.jar"
+          ;;
+        *) echo "unknown FORGE_RATCHET_TOOL: $TOOL" >&2; exit 2 ;;
+      esac
+      [ -n "$SHA" ] || { echo "a checksum is required for a non-default $TOOL version" >&2; exit 2; }
+      if ! printf '%s  %s\n' "$SHA" "$JAR" | sha256sum -c - >/dev/null 2>&1; then
+        curl -fsSL --retry 3 -o "$JAR" "$URL"
+        printf '%s  %s\n' "$SHA" "$JAR" | sha256sum -c - >/dev/null \
+          || { echo "$TOOL checksum mismatch" >&2; exit 2; }
+      fi
+
+      # Kotlin files of the merge request, and their version at the merge base.
+      BASE="$CI_MERGE_REQUEST_DIFF_BASE_SHA"
+      FILES="$(git diff --name-only --diff-filter=ACMR "$BASE" HEAD -- '*.kt' '*.kts')"
+      [ -n "$FILES" ] || { echo "no Kotlin file changed"; exit 0; }
+      mkdir -p "$W/base"
+      [ ! -f .editorconfig ] || cp .editorconfig "$W/base/.editorconfig"
+      for f in $FILES; do
+        if git cat-file -e "$BASE:$f" 2>/dev/null; then
+          mkdir -p "$W/base/$(dirname "$f")"
+          git show "$BASE:$f" >"$W/base/$f"
+        fi
+      done
+      # Every finding must be listed to be counted: zero tolerance on top of the project policy.
+      printf 'build:\n  maxIssues: 0\n' >"$W/detekt-overrides.yml"
+
+      # Findings of the files present in tree $1, as "<path>:<line>:<col>: <message>",
+      # into file $2. Fails when the tool could not run.
+      lint() {
+        (
+          result="$2"
+          cd "$1"
+          set --
+          for f in $FILES; do [ -f "$f" ] && set -- "$@" "$f"; done
+          [ $# -gt 0 ] || exit 0
+          status=0
+          if [ "$TOOL" = ktlint ]; then
+            java -jar "$JAR" --relative "$@" >"$W/out" 2>"$W/err" || status=$?
+          else
+            java -jar "$JAR" --input "$(printf '%s\n' "$@" | paste -sd, -)" \
+              --config "$CI_PROJECT_DIR/$FORGE_DETEKT_CONFIG,$W/detekt-overrides.yml" \
+              --build-upon-default-config >"$W/out" 2>"$W/err" || status=$?
+          fi
+          # detekt prints absolute paths: make them relative to the tree.
+          awk -v p="$PWD/" 'index($0, p) == 1 { $0 = substr($0, length(p) + 1) } { print }' "$W/out" \
+            | grep -E '^[^ ]+\.kts?:[0-9]+:[0-9]+: ' >"$W/found" || true
+          cp "$W/found" "$W/$result"
+          if [ "$status" -ne 0 ] && [ ! -s "$W/found" ]; then
+            echo "$TOOL could not run (exit $status):" >&2
+            tail -n 20 "$W/err" "$W/out" >&2
+            exit 3
+          fi
+        )
+      }
+      lint "$CI_PROJECT_DIR" current.txt
+      [ -s "$W/current.txt" ] || { echo "no $TOOL finding in the changed files"; exit 0; }
+      lint "$W/base" base.txt
+
+      count() { awk -v p="$2:" 'index($0, p) == 1 { n++ } END { print n + 0 }' "$1"; }
+      REGRESSED=""
+      for f in $(cut -d: -f1 "$W/current.txt" | sort -u); do
+        before="$(count "$W/base.txt" "$f")"
+        after="$(count "$W/current.txt" "$f")"
+        [ "$after" -gt "$before" ] || continue
+        REGRESSED="$REGRESSED $f"
+        echo "$f: $after $TOOL finding(s), $before at the merge base"
+        awk -v p="$f:" 'index($0, p) == 1 { print "  " $0 }' "$W/current.txt"
+      done
+      if [ -n "$REGRESSED" ]; then
+        echo
+        echo "New $TOOL findings in:$REGRESSED"
+        exit 1
+      fi
+      echo "no new $TOOL finding"
+
+# Formatting: ktlint, driven by the project's .editorconfig.
 .forge_ktlint:
-  extends: .forge_android_base
+  extends: .forge_ratchet
   variables:
-    # The merge base must be reachable: full clone for this job only. The target branch
-    # is not fetched in a merge request pipeline, hence the merge base SHA, which is in the
-    # source branch history.
-    GIT_DEPTH: "0"
-    # The standalone lint build evaluates no project configuration: no secrets needed.
-    FORGE_SECRETS_ENABLED: "false"
-  script:
-    - bash forge/scripts/ktlint-check.sh --base "${CI_MERGE_REQUEST_DIFF_BASE_SHA}"
+    FORGE_RATCHET_TOOL: ktlint
 
-# detekt as a ratchet, like .forge_ktlint: the Kotlin files touched by the merge request must
-# not gain findings compared with the merge base (the project may hold legacy findings).
-# Runs in the standalone lint build: no project configuration, no secrets, fails fast.
+# Lint: detekt, with the project policy (FORGE_DETEKT_CONFIG). No type resolution: the rules
+# that need it only run in the full build (e.g. the Sonar workflow).
 .forge_detekt:
-  extends: .forge_android_base
+  extends: .forge_ratchet
   variables:
-    GIT_DEPTH: "0"
-    FORGE_SECRETS_ENABLED: "false"
-  script:
-    - bash forge/scripts/detekt-check.sh --base "${CI_MERGE_REQUEST_DIFF_BASE_SHA}"
+    FORGE_RATCHET_TOOL: detekt
 
-# Unit tests, alone. Prefer .forge_test_sonar when the pipeline also runs SonarQube.
-.forge_tests:
-  extends: .forge_android_base
-  cache:
-    policy: pull-push
-  script:
-    - bash forge/scripts/test.sh
-
-# Tests, coverage and SonarQube in a single job: Kover produces the coverage from the test
-# run, so the tests are not executed twice and no artifact is needed between jobs. Preferred
-# over .forge_tests + .forge_sonar, which relies on the Gradle build cache.
-.forge_test_sonar:
-  extends: .forge_android_base
-  # Starts at once, in parallel with the lint stage: the pipeline lasts as long as its
-  # longest job. A project that prefers to stop early on a formatting failure (to spare a
-  # runner) sets `needs: [ktlint]` on its job.
-  needs: []
-  # A cold build (empty Gradle cache) compiles every module before the first test: the
-  # default 1 h is too tight. The runner's own maximum timeout still applies.
-  timeout: 90m
-  cache:
-    policy: pull-push
-  variables:
-    # SonarQube needs the git history to analyse the new lines.
-    GIT_DEPTH: "0"
-  script:
-    - bash forge/scripts/test_sonar.sh
-
-# Same as .forge_test_sonar, run on a Codemagic machine (e.g. linux_x2: 8 vCPU, 32 GB) when
-# the GitLab runners lack memory. The job starts the Codemagic workflow through the API and
-# waits for it, so its status is the build's: no Gradle, no cache, no secrets here. It only
-# needs sh and curl: run it on a shell runner (the project sets the runner `tags`).
-# Requires CM_API_TOKEN (masked), FORGE_CODEMAGIC_APP_ID and FORGE_CODEMAGIC_WORKFLOW; the
-# workflow runs `. forge/scripts/secrets.sh && bash forge/scripts/test_sonar.sh` (see
-# ci/codemagic/codemagic.template.yaml).
+# Tests + SonarQube on Codemagic: starts the workflow through the API on the merge request
+# branch, polls its status and ends with its result, so a failing build blocks the merge
+# request. Needs only sh, curl and sed: run it on a shell runner (the project sets `tags`).
+# The merge request context is passed to the build under the GitLab variable names.
+# after_script also runs on a cancelled job (new commit, or `workflow: auto_cancel:
+# on_job_failure: all` after a failed lint job) and cancels the Codemagic build.
 .forge_codemagic_test_sonar:
   interruptible: true
   needs: []
   timeout: 90m
   variables:
     GIT_DEPTH: "1"
+    GIT_SUBMODULE_STRATEGY: none
   script:
-    - sh forge/scripts/codemagic-run.sh
-  # Runs even when the job is cancelled (new commit, or a failed lint job with the project's
-  # `workflow: auto_cancel: on_job_failure: all`): stops the Codemagic build, so no build
-  # minute is spent on a merge request that already failed.
-  after_script:
-    - sh forge/scripts/codemagic-run.sh --cancel
+    - |
+      set -eu
+      : "${CM_API_TOKEN:?CM_API_TOKEN is required (masked CI/CD variable)}"
+      : "${FORGE_CODEMAGIC_APP_ID:?FORGE_CODEMAGIC_APP_ID is required}"
+      : "${FORGE_CODEMAGIC_WORKFLOW:?FORGE_CODEMAGIC_WORKFLOW is required}"
+      API="https://codemagic.io/api/v3"
+      cm() { curl -fsS --retry 3 -H "x-auth-token: $CM_API_TOKEN" -H "Content-Type: application/json" "$@"; }
+      # JSON string, and first value of a string field of a JSON response.
+      json() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
+      json_field() { tr -d '\n' | grep -o "\"$1\" *: *\"[^\"]*\"" | head -n 1 | sed 's/.*: *"\(.*\)"/\1/'; }
 
-# SonarQube analysis, decorating the merge request when the pipeline is one.
-.forge_sonar:
-  extends: .forge_android_base
-  variables:
-    # SonarQube needs the git history to analyse the new lines.
-    GIT_DEPTH: "0"
-  script:
-    - bash forge/scripts/send_metrics.sh
+      BRANCH="${CI_MERGE_REQUEST_SOURCE_BRANCH_NAME:-$CI_COMMIT_REF_NAME}"
+      BODY="{\"workflow_id\":$(json "$FORGE_CODEMAGIC_WORKFLOW"),\"branch\":$(json "$BRANCH"),\"labels\":[\"gitlab-mr\"],\"environment\":{\"variables\":{\"CI_MERGE_REQUEST_IID\":$(json "${CI_MERGE_REQUEST_IID:-}"),\"CI_MERGE_REQUEST_SOURCE_BRANCH_NAME\":$(json "${CI_MERGE_REQUEST_SOURCE_BRANCH_NAME:-}"),\"CI_MERGE_REQUEST_TARGET_BRANCH_NAME\":$(json "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-}"),\"FORGE_GITLAB_PIPELINE_URL\":$(json "${CI_PIPELINE_URL:-}")}}}"
+      BUILD_ID="$(cm -X POST "$API/apps/$FORGE_CODEMAGIC_APP_ID/builds" -d "$BODY" | json_field id)"
+      [ -n "$BUILD_ID" ] || { echo "Codemagic returned no build id" >&2; exit 1; }
+      echo "Codemagic build: https://codemagic.io/app/$FORGE_CODEMAGIC_APP_ID/build/$BUILD_ID"
+      # Kept for after_script, which starts in the same directory.
+      printf '%s\n' "$BUILD_ID" >.codemagic-build-id || echo "cannot keep the build id: no cancellation" >&2
+
+      LAST=""
+      while :; do
+        sleep "${FORGE_CODEMAGIC_POLL:-30}"
+        # The build is only accepted at first: GET may answer 404 for a short while.
+        STATUS="$(cm "$API/builds/$BUILD_ID" 2>/dev/null | json_field status || true)"
+        [ -n "$STATUS" ] || continue
+        [ "$STATUS" = "$LAST" ] || echo "status: $STATUS"
+        LAST="$STATUS"
+        case "$STATUS" in
+          finished) exit 0 ;;
+          failed | canceled | timeout | skipped) echo "Codemagic build ended as $STATUS" >&2; exit 1 ;;
+        esac
+      done
+  after_script:
+    - |
+      if [ "${CI_JOB_STATUS:-}" != success ] && [ -s .codemagic-build-id ]; then
+        BUILD_ID="$(cat .codemagic-build-id)"
+        echo "job ${CI_JOB_STATUS:-stopped}: cancelling Codemagic build $BUILD_ID"
+        # 409 when the build already ended: nothing to cancel.
+        curl -fsS -X POST -H "x-auth-token: $CM_API_TOKEN" \
+          "https://codemagic.io/api/v3/builds/$BUILD_ID/cancel" >/dev/null 2>&1 || true
+      fi

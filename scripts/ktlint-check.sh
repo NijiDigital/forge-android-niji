@@ -4,11 +4,11 @@
 #
 # Usage:
 #   forge/scripts/ktlint-check.sh --staged        # pre-commit: index vs HEAD
-#   forge/scripts/ktlint-check.sh --base <rev>    # CI: working tree vs <rev>
+#   forge/scripts/ktlint-check.sh --base <rev>    # working tree vs <rev>, e.g. develop
 #
-# On GitLab CI, pass the merge base of the merge request: --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA"
-# (it is in the source branch history, unlike origin/<target branch>, which is not fetched).
-# Any other ref is reduced to its merge base with HEAD when the history allows it.
+# --base reproduces locally the ratchet of the GitLab template (.forge_ktlint), which runs
+# the ktlint CLI on its own, without the forge or Gradle. <rev> is
+# reduced to its merge base with HEAD when the history allows it.
 #
 # Exit codes: 0 nothing new, 1 new violations, 2 usage, 3 ktlint could not run.
 #

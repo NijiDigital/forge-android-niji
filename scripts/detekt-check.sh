@@ -4,13 +4,14 @@
 #
 # Usage:
 #   forge/scripts/detekt-check.sh --staged        # pre-commit: staged files, zero finding
-#   forge/scripts/detekt-check.sh --base <rev>    # CI: ratchet, working tree vs <rev>
+#   forge/scripts/detekt-check.sh --base <rev>    # ratchet, working tree vs <rev>
 #
 # --staged fails on any finding in the staged files.
 # --base is a ratchet, like ktlint-check.sh: a file touched since <rev> may keep the findings
-# it already had there, but may not gain new ones. On GitLab CI, pass the merge base of the
-# merge request: --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA". Any other ref is reduced to its
-# merge base with HEAD when the history allows it.
+# it already had there, but may not gain new ones. It reproduces locally the ratchet of the
+# GitLab template (.forge_detekt), which runs the detekt CLI on its own, without the forge
+# or Gradle. <rev> is reduced to its merge base with HEAD when the
+# history allows it.
 #
 # Exit codes: 0 nothing new, 1 findings (new ones with --base), 2 usage,
 # 3 detekt could not run.
