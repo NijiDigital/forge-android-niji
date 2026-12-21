@@ -60,6 +60,19 @@ if [ "${FORGE_MOBSFSCAN:-true}" = "true" ]; then
         # Absolute scan path, hence absolute file paths in the report: Sonar matches them
         # whatever the module, where a project-relative path would miss in submodules.
         "$MOBSF" "$@" "$PROJECT_DIR" >/dev/null || forge_die "mobsfscan failed"
+        # Summary of the report in the log: Sonar only reports the issues it imports or
+        # ignores at info level, so this is the only trace of what it was given.
+        python3 - "$MOBSF_REPORT" <<'EOF' || forge_log "cannot summarise the mobsfscan report"
+import json, sys
+report = json.load(open(sys.argv[1]))
+issues = report.get("issues", [])
+located = [i for i in issues if i.get("primaryLocation", {}).get("filePath")]
+fmt = "rules + impacts" if "rules" in report else "engineId/type/severity"
+print(f"[forge] mobsfscan {report.get('mobsfscan_version', '?')}: {len(issues)} findings, "
+      f"{len(located)} with a file, report format: {fmt}", file=sys.stderr)
+for issue in located[:3]:
+    print(f"[forge]   {issue.get('ruleId')} {issue['primaryLocation']['filePath']}", file=sys.stderr)
+EOF
         FORGE_SONAR_ARGS="$FORGE_SONAR_ARGS -Dsonar.externalIssuesReportPaths=$MOBSF_REPORT"
     else
         forge_log "mobsfscan not installed: no security scan (local run)"
