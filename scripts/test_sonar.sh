@@ -57,9 +57,20 @@ if [ "${FORGE_MOBSFSCAN:-true}" = "true" ]; then
         [ -f .mobsf ] || set -- "$@" --config "$FORGE_DIR/config/mobsfscan.mobsf"
         mkdir -p "$(dirname "$MOBSF_REPORT")"
         forge_log "mobsfscan"
-        # Absolute scan path, hence absolute file paths in the report: Sonar matches them
-        # whatever the module, where a project-relative path would miss in submodules.
-        "$MOBSF" "$@" "$PROJECT_DIR" >/dev/null || forge_die "mobsfscan failed"
+        # mobsfscan runs its Kotlin/Java rules through the semgrep command, and skips them
+        # silently when it is not in the PATH: the venv is not activated, so add its bin.
+        MOBSF_PATH="$MOBSF_VENV/bin:$PATH"
+        if ! PATH="$MOBSF_PATH" command -v semgrep >/dev/null 2>&1; then
+            [ -z "${CI:-}" ] || forge_die "semgrep not found: mobsfscan would skip the Kotlin and Java files"
+            forge_log "semgrep not found: mobsfscan skips the Kotlin and Java files (local run)"
+        fi
+        # Absolute file paths in the report: Sonar matches them whatever the module, where a
+        # project-relative path would miss in submodules. mobsfscan shortens the paths under
+        # the current directory, so it runs from the report directory.
+        MOBSF_START="$(date +%s)"
+        (cd "$(dirname "$MOBSF_REPORT")" && PATH="$MOBSF_PATH" "$MOBSF" "$@" "$PROJECT_DIR" >/dev/null) \
+            || forge_die "mobsfscan failed"
+        forge_log "mobsfscan done in $(($(date +%s) - MOBSF_START))s"
         # Summary of the report in the log: Sonar only reports the issues it imports or
         # ignores at info level, so this is the only trace of what it was given.
         python3 - "$MOBSF_REPORT" <<'EOF' || forge_log "cannot summarise the mobsfscan report"
