@@ -28,6 +28,7 @@ definitions:
     cache_paths:
       - $HOME/.gradle/caches
       - $HOME/.gradle/wrapper
+      - $HOME/.cache/forge-mobsfscan # MobSFScan venv (test_sonar.sh)
   instance: &instance
     max_build_duration: 60
     instance_type: linux_x2

@@ -55,6 +55,11 @@ forge_gradle() {
 # sonar.branch.name: it would turn the analysis into one of the target branch and overwrite
 # it. Outside a merge request, FORGE_SONAR_BRANCH names the analysed branch (scheduled
 # analyses); without it, Sonar analyses the project's main branch.
+#
+# In a merge request, the analysis waits for the quality gate and fails when it fails
+# (sonar.qualitygate.wait): otherwise the sonar task succeeds as soon as the report is
+# uploaded, and a MR adding issues goes through. FORGE_SONAR_QUALITYGATE_WAIT=false keeps
+# the gate informative.
 FORGE_SONAR_ARGS=""
 if [ -z "${CI_MERGE_REQUEST_IID:-}" ] && [ -n "${FORGE_SONAR_BRANCH:-}" ]; then
     FORGE_SONAR_ARGS="-Dsonar.branch.name=${FORGE_SONAR_BRANCH}"
@@ -63,6 +68,9 @@ if [ -n "${CI_MERGE_REQUEST_IID:-}" ]; then
     FORGE_SONAR_ARGS="-Dsonar.pullrequest.key=${CI_MERGE_REQUEST_IID}"
     FORGE_SONAR_ARGS="$FORGE_SONAR_ARGS -Dsonar.pullrequest.branch=${CI_MERGE_REQUEST_SOURCE_BRANCH_NAME:-}"
     FORGE_SONAR_ARGS="$FORGE_SONAR_ARGS -Dsonar.pullrequest.base=${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-}"
+    if [ "${FORGE_SONAR_QUALITYGATE_WAIT:-true}" = "true" ]; then
+        FORGE_SONAR_ARGS="$FORGE_SONAR_ARGS -Dsonar.qualitygate.wait=true"
+    fi
 fi
 
 # Runs a task of the standalone lint build (ktlint, detekt) on a source tree.
