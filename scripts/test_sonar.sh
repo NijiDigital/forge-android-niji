@@ -66,7 +66,7 @@ if [ "${FORGE_MOBSFSCAN:-true}" = "true" ]; then
 import json, sys
 report = json.load(open(sys.argv[1]))
 issues = report.get("issues", [])
-located = [i for i in issues if i.get("primaryLocation", {}).get("filePath")]
+located = [i for i in issues if i.get("primaryLocation", {}).get("filePath") not in (None, "", ".")]
 fmt = "rules + impacts" if "rules" in report else "engineId/type/severity"
 print(f"[forge] mobsfscan {report.get('mobsfscan_version', '?')}: {len(issues)} findings, "
       f"{len(located)} with a file, report format: {fmt}", file=sys.stderr)
