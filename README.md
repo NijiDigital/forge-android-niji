@@ -179,7 +179,7 @@ Scripts (Codemagic, poste local) :
 | `FORGE_GRADLE_ARGS` | _(vide)_ | arguments Gradle supplémentaires |
 | `FORGE_SONAR_BRANCH` | _(vide)_ | branche analysée hors MR (`sonar.branch.name`) ; vide : branche principale Sonar |
 | `FORGE_SONAR_QUALITYGATE_WAIT` | `true` | en MR, attendre la quality gate et échouer avec elle ; `false` : gate informative |
-| `FORGE_MOBSFSCAN` | `true` | `false` pour ne pas lancer MobSFScan dans `test_sonar.sh` |
+| `FORGE_MOBSFSCAN` | `true` | `false` pour ne pas lancer MobSFScan dans `test_sonar.sh`. Une merge request ne scanne que ses fichiers modifiés ; les autres analyses scannent tout le projet |
 | `FORGE_MOBSFSCAN_VENV` | `~/.cache/forge-mobsfscan` | venv où MobSFScan est installé sur CI |
 | `FORGE_SECRETS_FILE` | `secrets/mr.env.enc` | fichier de secrets chiffré SOPS |
 | `FORGE_SECRETS_ENABLED` | `true` | `false` pour ignorer l'étape SOPS |
