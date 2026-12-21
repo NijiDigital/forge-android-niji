@@ -1,7 +1,16 @@
 ---
 # Default MobSFScan configuration of the forge, used when the project has no .mobsf at its
 # root. Generated Gradle output and the forge itself are not project sources.
+#
+# mobsfscan drops the trailing slash and ignores every path that CONTAINS an entry: "/build/"
+# became "/build" and matched the CI checkout "/home/builder/…", so nothing was scanned.
+# List the Gradle output folders one by one instead of "/build".
 - ignore-paths:
-    - /build/
+    - /build/generated/
+    - /build/intermediates/
+    - /build/kspCaches/
+    - /build/reports/
+    - /build/test-results/
+    - /build/tmp/
     - /.gradle/
     - /forge/
