@@ -1,0 +1,7 @@
+---
+# Default MobSFScan configuration of the forge, used when the project has no .mobsf at its
+# root. Generated Gradle output and the forge itself are not project sources.
+- ignore-paths:
+    - /build/
+    - /.gradle/
+    - /forge/

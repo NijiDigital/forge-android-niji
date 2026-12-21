@@ -22,7 +22,8 @@ développeur (hook `pre-commit`).
 | `ci/codemagic/codemagic.template.yaml` | workflows Codemagic à copier : `mr_test_sonar` et livraisons |
 | `scripts/common.sh` | chemins et helpers partagés par les scripts |
 | `scripts/secrets.sh` | installe SOPS, déchiffre les secrets (age) et exporte les variables |
-| `scripts/test_sonar.sh` | tests, couverture et analyse SonarQube en un seul appel Gradle (Codemagic) |
+| `scripts/test_sonar.sh` | scan MobSFScan, puis tests, couverture et analyse SonarQube en un seul appel Gradle (Codemagic) |
+| `config/mobsfscan.mobsf` | configuration MobSFScan par défaut, quand le projet n'a pas de `.mobsf` à sa racine |
 | `scripts/build.sh` | build d'une variante (`apk` ou `aab`), utilisé par Codemagic |
 | `scripts/ktlint-check.sh` | ratchet ktlint : `--staged` (hook) ou `--base <rev>` |
 | `scripts/detekt-check.sh` | detekt : `--staged` (hook, tolérance zéro) ou `--base <rev>` (ratchet) |
@@ -101,7 +102,9 @@ Les trois jobs démarrent ensemble (`needs: []` sur `test-sonar`).
 - **`test-sonar`** : lance par l'API Codemagic le workflow `mr_test_sonar` sur la branche de la
   MR, interroge son statut toutes les 30 s et se termine avec son résultat : un échec bloque la
   MR. Le contexte de la MR (`CI_MERGE_REQUEST_IID`, branches source et cible) est passé au build
-  sous les noms GitLab, `common.sh` en tire les paramètres Sonar. L'`after_script`, exécuté même
+  sous les noms GitLab, `common.sh` en tire les paramètres Sonar. L'analyse d'une MR attend la
+  quality gate (`sonar.qualitygate.wait`) : une gate en échec fait échouer le build, donc bloque
+  la MR. L'`after_script`, exécuté même
   sur un job annulé (nouveau commit, ou lint en échec avec `auto_cancel`), annule le build.
 
 Variables CI/CD GitLab : `CM_API_TOKEN` (masquée ; Codemagic, *Integrations > Codemagic API*)
@@ -113,7 +116,10 @@ Copier les workflows de `ci/codemagic/codemagic.template.yaml` et remplacer les 
 (identifiants Firebase, groupe de testeurs, piste Play, e-mail de notification).
 
 - `mr_test_sonar` : récupère l'historique git complet (lignes nouvelles pour Sonar), déchiffre
-  les secrets puis lance `forge/scripts/test_sonar.sh`. Dimensionné pour `linux_x2` (8 vCPU,
+  les secrets puis lance `forge/scripts/test_sonar.sh`. Le script récupère la branche cible de
+  la MR (sans elle, Sonar ne voit aucun fichier modifié et ne remonte aucune issue sur la MR),
+  lance MobSFScan (installé dans un venv, `~/.cache/forge-mobsfscan`) et passe son rapport à
+  Sonar en issues externes (`sonar.externalIssuesReportPaths`), puis lance Gradle. Dimensionné pour `linux_x2` (8 vCPU,
   32 Go) : `FORGE_GRADLE_MAX_WORKERS=8`, `FORGE_TEST_MAX_FORKS=4`, 8 Go pour Gradle.
 - `weekly_sonar` : analyse Sonar planifiée d'une branche (`develop` par exemple), à planifier
   dans l'interface Codemagic (onglet *Scheduled builds*, heure UTC, une branche par
@@ -172,6 +178,9 @@ Scripts (Codemagic, poste local) :
 | `FORGE_TEST_MAX_FORKS` | `1` sur CI | JVM de test en parallèle (`maxParallelForks`, à lire dans le Gradle du projet) |
 | `FORGE_GRADLE_ARGS` | _(vide)_ | arguments Gradle supplémentaires |
 | `FORGE_SONAR_BRANCH` | _(vide)_ | branche analysée hors MR (`sonar.branch.name`) ; vide : branche principale Sonar |
+| `FORGE_SONAR_QUALITYGATE_WAIT` | `true` | en MR, attendre la quality gate et échouer avec elle ; `false` : gate informative |
+| `FORGE_MOBSFSCAN` | `true` | `false` pour ne pas lancer MobSFScan dans `test_sonar.sh` |
+| `FORGE_MOBSFSCAN_VENV` | `~/.cache/forge-mobsfscan` | venv où MobSFScan est installé sur CI |
 | `FORGE_SECRETS_FILE` | `secrets/mr.env.enc` | fichier de secrets chiffré SOPS |
 | `FORGE_SECRETS_ENABLED` | `true` | `false` pour ignorer l'étape SOPS |
 | `FORGE_SOPS_VERSION` / `FORGE_SOPS_SHA256` | `3.13.3` / _(empreinte de la 3.13.3)_ | SOPS téléchargé si absent ; empreinte obligatoire si la version change |
