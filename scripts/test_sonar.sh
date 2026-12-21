@@ -29,8 +29,10 @@ if [ -n "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-}" ]; then
 fi
 
 # MobSFScan, in SonarQube generic issue format. The project's .mobsf (at its root) wins over
-# the forge default config. Relative report path: no space can split FORGE_SONAR_ARGS.
-MOBSF_REPORT="build/reports/mobsfscan/mobsfscan.json"
+# the forge default config. The report path given to Sonar is absolute: a -D property applies
+# to every Gradle subproject, and Sonar resolves a relative path against each module's own
+# directory (network/build/... instead of build/...), then fails on the missing file.
+MOBSF_REPORT="$PROJECT_DIR/build/reports/mobsfscan/mobsfscan.json"
 # On CI, mobsfscan is installed in its own venv: system pip refuses --user installs on recent
 # images (PEP 668). Locally, an installed mobsfscan is used, or the scan is skipped.
 if [ "${FORGE_MOBSFSCAN:-true}" = "true" ]; then
@@ -47,11 +49,17 @@ if [ "${FORGE_MOBSFSCAN:-true}" = "true" ]; then
         MOBSF="$MOBSF_VENV/bin/mobsfscan"
     fi
     if [ -n "$MOBSF" ]; then
+        # FORGE_SONAR_ARGS is split on spaces: the absolute path must not contain any.
+        case "$MOBSF_REPORT" in
+            *[[:space:]]*) forge_die "project path with spaces, cannot pass the MobSFScan report to Sonar (FORGE_MOBSFSCAN=false to skip it)" ;;
+        esac
         set -- --sonarqube --no-fail -o "$MOBSF_REPORT"
         [ -f .mobsf ] || set -- "$@" --config "$FORGE_DIR/config/mobsfscan.mobsf"
         mkdir -p "$(dirname "$MOBSF_REPORT")"
         forge_log "mobsfscan"
-        "$MOBSF" "$@" . >/dev/null || forge_die "mobsfscan failed"
+        # Absolute scan path, hence absolute file paths in the report: Sonar matches them
+        # whatever the module, where a project-relative path would miss in submodules.
+        "$MOBSF" "$@" "$PROJECT_DIR" >/dev/null || forge_die "mobsfscan failed"
         FORGE_SONAR_ARGS="$FORGE_SONAR_ARGS -Dsonar.externalIssuesReportPaths=$MOBSF_REPORT"
     else
         forge_log "mobsfscan not installed: no security scan (local run)"
