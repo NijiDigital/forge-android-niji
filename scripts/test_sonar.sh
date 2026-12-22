@@ -53,7 +53,9 @@ if [ "${FORGE_MOBSFSCAN:-true}" = "true" ]; then
         case "$MOBSF_REPORT" in
             *[[:space:]]*) forge_die "project path with spaces, cannot pass the MobSFScan report to Sonar (FORGE_MOBSFSCAN=false to skip it)" ;;
         esac
-        set -- --sonarqube --no-fail -o "$MOBSF_REPORT"
+        # Without --type, the first source file found picks the rules: a single Swift file in the
+        # project is enough to scan it with the iOS rules and skip the Kotlin and Java files.
+        set -- --type android --sonarqube --no-fail -o "$MOBSF_REPORT"
         if [ -f .mobsf ]; then
             set -- "$@" --config "$PROJECT_DIR/.mobsf"
         else
