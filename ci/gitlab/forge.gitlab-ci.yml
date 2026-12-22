@@ -81,14 +81,18 @@ variables:
 
       # Kotlin files of the merge request, and their version at the merge base.
       BASE="$CI_MERGE_REQUEST_DIFF_BASE_SHA"
-      FILES="$(git diff --name-only --diff-filter=ACMR "$BASE" HEAD -- '*.kt' '*.kts')"
+      CHANGES="$(git diff --name-status -M --diff-filter=ACMR "$BASE" HEAD -- '*.kt' '*.kts')"
+      FILES="$(printf '%s\n' "$CHANGES" | awk -F'\t' 'NF { print $NF }')"
       [ -n "$FILES" ] || { echo "no Kotlin file changed"; exit 0; }
       mkdir -p "$W/base"
       [ ! -f .editorconfig ] || cp .editorconfig "$W/base/.editorconfig"
       for f in $FILES; do
-        if git cat-file -e "$BASE:$f" 2>/dev/null; then
+        # A renamed or moved file is read at the merge base under its old path.
+        old="$(printf '%s\n' "$CHANGES" | awk -F'\t' -v f="$f" '$1 ~ /^R/ && $3 == f { print $2 }')"
+        [ -n "$old" ] || old="$f"
+        if git cat-file -e "$BASE:$old" 2>/dev/null; then
           mkdir -p "$W/base/$(dirname "$f")"
-          git show "$BASE:$f" >"$W/base/$f"
+          git show "$BASE:$old" >"$W/base/$f"
         fi
       done
       # Every finding must be listed to be counted: zero tolerance on top of the project policy.
@@ -102,6 +106,7 @@ variables:
           cd "$1"
           set --
           for f in $FILES; do [ -f "$f" ] && set -- "$@" "$f"; done
+          : >"$W/$result"
           [ $# -gt 0 ] || exit 0
           status=0
           if [ "$TOOL" = ktlint ]; then
@@ -176,7 +181,8 @@ variables:
       : "${FORGE_CODEMAGIC_APP_ID:?FORGE_CODEMAGIC_APP_ID is required}"
       : "${FORGE_CODEMAGIC_WORKFLOW:?FORGE_CODEMAGIC_WORKFLOW is required}"
       API="https://codemagic.io/api/v3"
-      cm() { curl -fsS --retry 3 -H "x-auth-token: $CM_API_TOKEN" -H "Content-Type: application/json" "$@"; }
+      # The token goes through stdin (-H @-), not the command line, which other jobs could read.
+      cm() { printf 'x-auth-token: %s\n' "$CM_API_TOKEN" | curl -fsS --retry 3 -H @- -H "Content-Type: application/json" "$@"; }
       # JSON string, and first value of a string field of a JSON response.
       json() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
       json_field() { tr -d '\n' | grep -o "\"$1\" *: *\"[^\"]*\"" | head -n 1 | sed 's/.*: *"\(.*\)"/\1/'; }
@@ -208,6 +214,8 @@ variables:
         BUILD_ID="$(cat .codemagic-build-id)"
         echo "job ${CI_JOB_STATUS:-stopped}: cancelling Codemagic build $BUILD_ID"
         # 409 when the build already ended: nothing to cancel.
-        curl -fsS -X POST -H "x-auth-token: $CM_API_TOKEN" \
-          "https://codemagic.io/api/v3/builds/$BUILD_ID/cancel" >/dev/null 2>&1 || true
+        # The token goes through stdin (-H @-), not the command line, which other jobs could read.
+        printf 'x-auth-token: %s\n' "$CM_API_TOKEN" \
+          | curl -fsS -X POST -H @- \
+            "https://codemagic.io/api/v3/builds/$BUILD_ID/cancel" >/dev/null 2>&1 || true
       fi
