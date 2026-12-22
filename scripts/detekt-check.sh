@@ -8,7 +8,7 @@
 #
 # --staged fails on any finding in the staged files.
 # --base is a ratchet, like ktlint-check.sh: a file touched since <rev> may keep the findings
-# it already had there, but may not gain new ones. It reproduces locally the ratchet of the
+# it already had there (under its old path if renamed), but may not gain new ones. It reproduces locally the ratchet of the
 # GitLab template (.forge_detekt), which runs the detekt CLI on its own, without the forge
 # or Gradle. <rev> is reduced to its merge base with HEAD when the
 # history allows it.
@@ -55,10 +55,11 @@ if [ "$MODE" = base ]; then
     if MERGE_BASE="$(git merge-base HEAD "$BASE_REF" 2>/dev/null)"; then
         BASE_REF="$MERGE_BASE"
     fi
-    FILES="$(git diff --name-only --diff-filter=ACMR "$BASE_REF" HEAD -- '*.kt' '*.kts')"
+    CHANGES="$(forge_kotlin_changes "$BASE_REF" HEAD)"
 else
-    FILES="$(git diff --cached --name-only --diff-filter=ACMR -- '*.kt' '*.kts')"
+    CHANGES="$(forge_kotlin_changes --cached)"
 fi
+FILES="$(forge_changed_paths "$CHANGES")"
 [ -n "$FILES" ] || exit 0
 
 TMP="$(forge_tmpdir)" || {
@@ -104,9 +105,10 @@ fi
 BASE_TREE="$TMP/base"
 mkdir -p "$BASE_TREE"
 for path in $FILES; do
-    if git cat-file -e "$BASE_REF:$path" 2>/dev/null; then
+    old_path="$(forge_base_path "$CHANGES" "$path")"
+    if git cat-file -e "$BASE_REF:$old_path" 2>/dev/null; then
         mkdir -p "$BASE_TREE/$(dirname "$path")"
-        git show "$BASE_REF:$path" >"$BASE_TREE/$path"
+        git show "$BASE_REF:$old_path" >"$BASE_TREE/$path"
     fi
 done
 

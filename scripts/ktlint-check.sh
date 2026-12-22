@@ -1,6 +1,7 @@
 #!/bin/sh
 # ktlint ratchet: a Kotlin file may keep the violations it already has, but may not gain new
-# ones. The comparison is made against a base revision, file by file.
+# ones. The comparison is made against a base revision, file by file; a renamed file is compared
+# with its old path.
 #
 # Usage:
 #   forge/scripts/ktlint-check.sh --staged        # pre-commit: index vs HEAD
@@ -51,10 +52,11 @@ if [ "$MODE" = base ]; then
     if MERGE_BASE="$(git merge-base HEAD "$BASE_REF" 2>/dev/null)"; then
         BASE_REF="$MERGE_BASE"
     fi
-    FILES="$(git diff --name-only --diff-filter=ACMR "$BASE_REF" HEAD -- '*.kt' '*.kts')"
+    CHANGES="$(forge_kotlin_changes "$BASE_REF" HEAD)"
 else
-    FILES="$(git diff --cached --name-only --diff-filter=ACMR -- '*.kt' '*.kts')"
+    CHANGES="$(forge_kotlin_changes --cached)"
 fi
+FILES="$(forge_changed_paths "$CHANGES")"
 [ -n "$FILES" ] || exit 0
 
 TMP="$(forge_tmpdir)" || {
@@ -84,9 +86,10 @@ else
     done
 fi
 for path in $FILES; do
-    if git cat-file -e "$BASE_REV:$path" 2>/dev/null; then
+    old_path="$(forge_base_path "$CHANGES" "$path")"
+    if git cat-file -e "$BASE_REV:$old_path" 2>/dev/null; then
         mkdir -p "$BASE_TREE/$(dirname "$path")"
-        git show "$BASE_REV:$path" >"$BASE_TREE/$path"
+        git show "$BASE_REV:$old_path" >"$BASE_TREE/$path"
     fi
 done
 
@@ -104,7 +107,9 @@ fi
 
 BASE_LOG="$TMP/base.log"
 BASE_VIOLATIONS=""
-if ! forge_lint_gradle "$BASE_TREE" "$TMP/build" "$BASE_LOG" ktlintCheck; then
+# A build directory of its own: ktlint is incremental, and would otherwise skip, hence not
+# report, a file that is identical in both trees (moved without any change).
+if ! forge_lint_gradle "$BASE_TREE" "$TMP/build-base" "$BASE_LOG" ktlintCheck; then
     BASE_VIOLATIONS="$(forge_findings "$BASE_TREE" "$BASE_LOG")"
 fi
 
