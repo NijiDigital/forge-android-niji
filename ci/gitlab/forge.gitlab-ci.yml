@@ -81,7 +81,9 @@ variables:
 
       # Kotlin files of the merge request, and their version at the merge base.
       BASE="$CI_MERGE_REQUEST_DIFF_BASE_SHA"
-      CHANGES="$(git diff --name-status -M --diff-filter=ACMR "$BASE" HEAD -- '*.kt' '*.kts')"
+      # Non-ASCII paths are printed as is; renames are detected whatever the number of files.
+      CHANGES="$(git -c core.quotePath=false diff --name-status -M -l0 --diff-filter=ACMR \
+        "$BASE" HEAD -- '*.kt' '*.kts')"
       FILES="$(printf '%s\n' "$CHANGES" | awk -F'\t' 'NF { print $NF }')"
       [ -n "$FILES" ] || { echo "no Kotlin file changed"; exit 0; }
       mkdir -p "$W/base"
@@ -181,7 +183,8 @@ variables:
       : "${FORGE_CODEMAGIC_APP_ID:?FORGE_CODEMAGIC_APP_ID is required}"
       : "${FORGE_CODEMAGIC_WORKFLOW:?FORGE_CODEMAGIC_WORKFLOW is required}"
       API="https://codemagic.io/api/v3"
-      # The token goes through stdin (-H @-), not the command line, which other jobs could read.
+      # The token goes through stdin (-H @-), not the command line, which every user of the
+      # runner can read. It stays in the job environment, readable by the runner's own user.
       cm() { printf 'x-auth-token: %s\n' "$CM_API_TOKEN" | curl -fsS --retry 3 -H @- -H "Content-Type: application/json" "$@"; }
       # JSON string, and first value of a string field of a JSON response.
       json() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
@@ -214,7 +217,7 @@ variables:
         BUILD_ID="$(cat .codemagic-build-id)"
         echo "job ${CI_JOB_STATUS:-stopped}: cancelling Codemagic build $BUILD_ID"
         # 409 when the build already ended: nothing to cancel.
-        # The token goes through stdin (-H @-), not the command line, which other jobs could read.
+        # Token through stdin, not the command line (see cm above).
         printf 'x-auth-token: %s\n' "$CM_API_TOKEN" \
           | curl -fsS -X POST -H @- \
             "https://codemagic.io/api/v3/builds/$BUILD_ID/cancel" >/dev/null 2>&1 || true

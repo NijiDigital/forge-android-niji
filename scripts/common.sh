@@ -89,3 +89,24 @@ forge_findings() {
         | sed -n "s#^$1/##p" \
         | grep -E '\.kts?:[0-9]+:[0-9]+:? ' || true
 }
+
+# Added, copied, modified or renamed Kotlin files, one per line, in the --name-status format
+# of git diff. The arguments select the revisions (--cached, or <base> HEAD).
+# Same options as the GitLab template (.forge_ratchet): non-ASCII paths are printed as is,
+# and renames are detected whatever the number of files.
+forge_kotlin_changes() {
+    git -c core.quotePath=false diff --name-status -M -l0 --diff-filter=ACMR "$@" \
+        -- '*.kt' '*.kts'
+}
+
+# Current paths of a forge_kotlin_changes list ($1).
+forge_changed_paths() {
+    printf '%s\n' "$1" | awk -F'\t' 'NF { print $NF }'
+}
+
+# Path of a file ($2) in the base revision: its old path when the list ($1) has it renamed.
+forge_base_path() {
+    printf '%s\n' "$1" | awk -F'\t' -v f="$2" '
+        $1 ~ /^R/ && $3 == f { old = $2 }
+        END { print (old != "" ? old : f) }'
+}
